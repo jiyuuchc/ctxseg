@@ -231,7 +231,7 @@ def _flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnt
         expand_repeats: number of iterations to expand the seed points.
         expand_min_cnts: minimum number of pixels to expand the seed points.
     Returns:
-        mask: (H, W) or (D, H, W) label mask
+        mask: (H, W) or (D, H, W) labeled image, note: the labels are NOT garanteed consecutive
     """
     p = _follow_flows(flow * step_size, niter=niter)
 
@@ -246,80 +246,21 @@ def _flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnt
     return mask
 
 
-def get_mask(p, niter=5, *, min_seed_cnts=10):
-    """ Get mask from pixel positions.
-    Args:
-        p: (H, W, 2/3) a map of pixel positions after flow.
-        niter: number of iterations to follow the flow.
-    Returns:
-        mask: (H, W) binary mask where pixels are inside the mask.
-    """
-    from scipy.ndimage import maximum_filter
-
-    dim = p.shape[-1]
-
-    assert (dim == 2 or dim == 3) and p.ndim == dim + 1, "p must be with shape (H, W, 2) or (D, H, W, 2)"
-
-    p = (p + 0.5).astype(int)
-
-    p = np.clip(p, 0, np.array(p.shape[:-1]) - 1)  # ensure p is within bounds
-
-    assert (p >= 0).all() & (p < np.array(p.shape[:-1])).all(), "p values out of range"
-
-    if dim == 2:
-        expansion = np.stack(np.mgrid[-1:2, -1:2], axis=-1)
-    else:
-        expansion = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1)
-
-    # get counts of postions
-    p_ravel = np.ravel_multi_index(
-        tuple(np.moveaxis(p, -1, 0)),
-        p.shape[:-1],
-    )
-    p_cnts = np.bincount(p_ravel.flatten(), minlength=np.prod(p.shape[:-1]))
-    p_cnts = p_cnts.reshape(p.shape[:-1])
-
-    # get seed locations
-    max_filterd_cnts = maximum_filter(p_cnts, size=5)
-    seeds = np.where((p_cnts > max_filterd_cnts - 1e-6) & (p_cnts > min_seed_cnts))
-
-    # merge with nearby 
-    lut = np.zeros(p.shape[:-1], dtype=int)
-    for index, seed in enumerate(np.stack(seeds, axis=-1)):
-        seed_collection = seed[None, :] # start with a single seed point
-        n = 1
-
-        for _ in range(niter):
-            # expand mask around the seed
-            seed_collection = seed_collection + expansion.reshape(-1, 1, dim) # (8, n, 2) or (27, n, 3)
-            seed_collection = seed_collection.reshape(-1, dim)
-            seed_collection = seed_collection[(seed_collection > 0).all(axis=-1) & (seed_collection < p.shape[:-1]).all(axis=-1)]
-            seed_cnts = p_cnts[tuple(seed_collection.T)]
-            seed_collection = seed_collection[seed_cnts > 2]
-            if len(seed_collection) == n:
-                break
-            n = len(seed_collection)
-
-        lut[tuple(seed_collection.T)] = index + 1
-
-    # generate mask
-    mask = lut[tuple(np.moveaxis(p, -1, 0))]
-
-    return mask
-
-
-def flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnts=30, expand_repeats=5, expand_min_cnts=2, max_flow_err=0):
+def flow_to_mask(flow, *, threshold=0., niter=200, step_size=0.5, window_size=5, min_seed_cnts=30, expand_repeats=5, expand_min_cnts=2, max_flow_err=0):
     """ Convert flow field to mask.
     Args:
         flow: ([B,] H, W, 2) or ([B,] D, H, W, 3) flow field, can be batched or not batched.
     Keyword Args:
+        threshold: only consider pixels with flow ampltitude higher than threshold
         niter: number of iterations to follow the flow.
+        step_size: step size to follow the flow.
         window_size: window size to get local maxima for seed points.
         min_seed_cnts: minimum number of pixels for a cell seed.
         expand_repeats: number of iterations to expand the seed points.
         expand_min_cnts: minimum number of pixels to expand the seed points.
+        max_flow_err: if not zero, remove masks with large flow err (slow)
     Returns:
-        mask: ([B,] H, W) or ([B,] D, H, W) label mask
+        mask: ([B,] H, W) or ([B,] D, H, W) labeled image, note: the labels are NOT garanteed consecutive
     """
     D = flow.shape[-1]
     ndim = flow.ndim
@@ -331,6 +272,12 @@ def flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnts
 
     assert flow.ndim == D + 2, f"ilegal flow filed shape {flow.shape}"
 
+    # low amptitude flows near cell edge are usually due to interpolation error
+    # remove these improves accuracy
+    if threshold > 0:
+        amptitude = jnp.sqrt((flow ** 2).sum(axis=-1, keepdims=True))
+        flow = jnp.where(amptitude > threshold, flow, 0)
+
     mask = jax.vmap(partial(
         _flow_to_mask, 
         niter=niter,
@@ -341,9 +288,11 @@ def flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnts
         expand_min_cnts=expand_min_cnts,
     ))(flow)
 
+    mask = np.asarray(mask)
+
     if max_flow_err > 0:
         mask = np.stack([ correct_flow_err(f, m, max_flow_err) for f, m in zip(flow, mask) ])
-
+    
     if ndim == D + 1:
         mask = mask.squeeze(0)
 
