@@ -35,6 +35,25 @@ def box_intersection(boxes_a, boxes_b):
     return intersects.prod(axis=-1)
 
 
+def mask_intersection(mask_a, mask_b, boxes_a, boxes_b):
+    assert boxes_a.shape[0] == mask_a.max()
+    assert boxes_b.shape[0] == mask_b.max()
+
+    box_its = box_intersection(boxes_a, boxes_b)
+    mask_its = np.zeros_like(box_its, dtype=int)
+
+    def _get_its(pid, gid):
+        r0, r1 = np.split(boxes_a[pid], 2)
+        box = tuple(slice(a,b) for a, b in zip(r0, r1))
+        return np.count_nonzero( (mask_b[box] == gid+1) & (mask_a[box]==pid+1))
+
+    ids = np.where(box_its > 0)
+
+    mask_its[ids] = [_get_its(pid, gid) for pid, gid in zip(*ids)]
+
+    return mask_its
+
+
 def _analyze_mask(mask):
     mask = clean_up_mask(mask)
     rps = regionprops(mask)
