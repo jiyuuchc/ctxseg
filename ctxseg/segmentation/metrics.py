@@ -61,8 +61,9 @@ def _analyze_mask(mask):
         areas = np.zeros([0], dtype=int)
         bboxes = np.zeros([0, 4], dtype=int)
     else:
-        areas = np.stack([rp.area for rp in rps])
-        bboxes = np.stack([rp.bbox for rp in rps])
+        areas, bboxes = zip(*[(rp.area, rp.bbox) for rp in rps])
+        bboxes = np.array(bboxes)
+        areas = np.array(areas)
     
     return mask, areas, bboxes
 
@@ -101,7 +102,6 @@ class LabelMetrics:
             assert (gt_best <= pred_areas[gt_best_matches]).all()
 
             gt_dice = gt_best * 2 / (gt_areas + pred_areas[gt_best_matches])
-            # gt_ious = gt_best / (gt_areas + pred_areas[gt_best_matches] - gt_best)
         
         else:
             gt_dice = np.zeros([n_gt])
@@ -113,16 +113,7 @@ class LabelMetrics:
         pred_mask, pred_areas, pred_bboxes = _analyze_mask(pred_mask)
         gt_mask, gt_areas, gt_bboxes = _analyze_mask(gt_mask)
 
-        box_its = box_intersection(pred_bboxes, gt_bboxes)
-
-        def _get_its(pid, gid):
-            r0, r1 = np.split(pred_bboxes[pid], 2)
-            box = tuple(slice(a,b) for a, b in zip(r0, r1))
-            return np.count_nonzero( (gt_mask[box] == gid+1) & (pred_mask[box]==pid+1))
-
-        mask_its = np.zeros_like(box_its, dtype=int)
-        ids = np.where(box_its > 0)
-        mask_its[ids] = [_get_its(pid, gid) for pid, gid in zip(*ids)]
+        mask_its = mask_intersection(pred_mask, gt_mask, pred_bboxes, gt_bboxes)
 
         pred_scores, gt_scores, ious = self._update(mask_its, pred_areas, gt_areas)
 
@@ -198,23 +189,22 @@ class MultiLabelMetrics:
 
     def update(self, pred_masks, gt_mask, *, sample_id=None):
         gt_mask, gt_areas, gt_bboxes = _analyze_mask(gt_mask)
-        if gt_bboxes.shape[0] > 0:
-            gt_bms = [gt_mask[box[0]:box[2], box[1]:box[3]] == gid + 1 for gid, box in enumerate(gt_bboxes)]
-        else:
-            gt_bms = []
+
+        gt_bms = [gt_mask[box[0]:box[2], box[1]:box[3]] == gid + 1 for gid, box in enumerate(gt_bboxes)]
 
         assert len(self.metrics) == len(pred_masks), f"{len(self.metrics)} != {len(pred_masks)}"
+
         for metric, pred_mask in zip(self.metrics, pred_masks):
             pred_mask, pred_areas, pred_bboxes = _analyze_mask(pred_mask)
+
             box_its = box_intersection(pred_bboxes, gt_bboxes)
 
             mask_its = np.zeros_like(box_its, dtype=int)
+
             for pid, gid in zip(*np.where(box_its > 0)):
                 box = gt_bboxes[gid]
                 pred_bm = pred_mask[box[0]:box[2], box[1]:box[3]] == pid + 1
-                mask_its[pid, gid] = np.count_nonzero(
-                    gt_bms[gid] & pred_bm
-                )
+                mask_its[pid, gid] = np.count_nonzero(gt_bms[gid] & pred_bm)
 
             pred_scores, gt_scores, ious = metric._update(mask_its, pred_areas, gt_areas)
 
@@ -228,24 +218,22 @@ class MultiLabelMetrics:
 
 
     def compute(self, iou_threshold=.5, micros=False):
-        import jax
         import pandas as pd
+
         macros = []
-        df = None
+        dfs = []
         for i, metric in enumerate(self.metrics):
             if micros:
                 ma, mi = metric.compute(iou_threshold=iou_threshold, micros=micros)
-                mi = jax.tree.map(lambda *x: x, *mi)
-                df_ = pd.DataFrame.from_dict(mi)
+                df_ = pd.DataFrame.from_records(mi)
                 df_['sample'] = i
                 df_['image_id'] = self.sample_ids
-                if df is not None:
-                    df = pd.concat([df, df_], axis = 0)
-                else:
-                    df = df_
+                dfs.append(df_)
             else:
                 ma = metric.compute(iou_threshold=iou_threshold, micros=micros)
 
             macros.append(ma)
         
+        df = pd.concat(dfs, axis = 0)
+
         return macros, df
