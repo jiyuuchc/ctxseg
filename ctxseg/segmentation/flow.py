@@ -154,7 +154,7 @@ def _follow_flows(dP, niter=200):
     def _flow(_p, _):
         dPt = sub_pixel_samples(dP, _p, edge_indexing=True)
         _p += jnp.clip(dPt, -1, 1)
-        _p = jnp.clip(_p, 0, max_values-0.001)
+        _p = jnp.clip(_p, 0.5, max_values-0.5)
         return _p, None
 
     p, _ = jax.lax.scan(_flow, p + .5, length=niter)
