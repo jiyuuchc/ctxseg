@@ -1,17 +1,25 @@
 import numpy as np
 
-def remove_small_instances(mask, min_area=0):
+def remove_small_instances(mask, *, min_area=0, cleanup=False):
     """ remove all instances smaller than min_area"""
-    unique_ids, counts = np.unique(mask, return_counts=True)
-    small_ids = unique_ids[counts < min_area]
-
-    mask = np.where(
-        np.isin(mask, small_ids),
-        0,
-        mask,
-    )
+    if min_area <= 0:
+        return mask
     
-    return mask
+    assert mask.min() >= 0, f"Mask has negative values."
+
+    unique_ids, counts = np.unique(mask, return_counts=True)
+
+    lut = np.zeros([unique_ids[-1] + 1], dtype=mask.dtype)
+    non_small_ids = unique_ids[counts >= min_area]
+
+    if cleanup:
+        if non_small_ids[0] == 0:
+            non_small_ids = non_small_ids[1:]
+        lut[non_small_ids] = np.arange(len(non_small_ids)) + 1
+    else:
+        lut[non_small_ids] = non_small_ids
+
+    return lut[mask]
 
 
 def clean_up_mask(mask):
