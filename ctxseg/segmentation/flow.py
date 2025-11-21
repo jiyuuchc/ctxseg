@@ -246,7 +246,7 @@ def _flow_to_mask(flow, *, niter=200, step_size=0.5, window_size=5, min_seed_cnt
     return mask
 
 
-def flow_to_mask(flow, *, threshold=0., niter=200, step_size=0.5, window_size=5, min_seed_cnts=30, expand_repeats=5, expand_min_cnts=2, max_flow_err=0):
+def flow_to_mask(flow, *, threshold=0., niter=1000, step_size=0.5, window_size=9, min_seed_cnts=30, expand_repeats=7, expand_min_cnts=2, max_flow_err=0):
     """ Convert flow field to mask.
     Args:
         flow: ([B,] H, W, 2) or ([B,] D, H, W, 3) flow field, can be batched or not batched.
