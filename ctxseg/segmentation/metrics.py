@@ -35,37 +35,27 @@ def box_intersection(boxes_a, boxes_b):
     return intersects.prod(axis=-1)
 
 
-def mask_intersection(mask_a, mask_b, boxes_a, boxes_b):
-    assert boxes_a.shape[0] == mask_a.max()
-    assert boxes_b.shape[0] == mask_b.max()
+def mask_intersection(rp_a, rp_b):
+    def get_its(d0, d1):
+        y1a, x1a, y2a, x2a = d0.bbox
+        y1b, x1b, y2b, x2b = d1.bbox
+        y1, x1 = max(y1a, y1b), max(x1a, x1b)
+        y2, x2 = min(y2a, y2b), min(x2a, x2b)
 
-    box_its = box_intersection(boxes_a, boxes_b)
-    mask_its = np.zeros_like(box_its, dtype=int)
+        ovp = d0.image[y1-y1a:y2-y1a, x1-x1a:x2-x1a] & d1.image[y1-y1b:y2-y1b, x1-x1b:x2-x1b]
+        return np.count_nonzero( ovp )
 
-    def _get_its(pid, gid):
-        r0, r1 = np.split(boxes_a[pid], 2)
-        box = tuple(slice(a,b) for a, b in zip(r0, r1))
-        return np.count_nonzero( (mask_b[box] == gid+1) & (mask_a[box]==pid+1))
+    to_boxes = lambda dets: np.array([rp.bbox for rp in dets]).reshape(-1, 4)
 
-    ids = np.where(box_its > 0)
+    boxes_f = to_boxes(rp_a)
+    boxes_f1 = to_boxes(rp_b)
 
-    mask_its[ids] = [_get_its(pid, gid) for pid, gid in zip(*ids)]
+    its = box_intersection(boxes_f, boxes_f1)
 
-    return mask_its
+    ids = np.where(its > 0)
+    its[ids] = [get_its(rp_a[pid], rp_b[gid]) for pid, gid in zip(*ids)]
 
-
-def _analyze_mask(mask):
-    mask = clean_up_mask(mask)
-    rps = regionprops(mask)
-    if len(rps) == 0:
-        areas = np.zeros([0], dtype=int)
-        bboxes = np.zeros([0, 4], dtype=int)
-    else:
-        areas, bboxes = zip(*[(rp.area, rp.bbox) for rp in rps])
-        bboxes = np.array(bboxes)
-        areas = np.array(areas)
-    
-    return mask, areas, bboxes
+    return its
 
 
 class LabelMetrics:
@@ -110,10 +100,12 @@ class LabelMetrics:
 
 
     def update(self, pred_mask, gt_mask):
-        pred_mask, pred_areas, pred_bboxes = _analyze_mask(pred_mask)
-        gt_mask, gt_areas, gt_bboxes = _analyze_mask(gt_mask)
+        pred_rps = regionprops(pred_mask)
+        gt_rps = regionprops(gt_mask)
 
-        mask_its = mask_intersection(pred_mask, gt_mask, pred_bboxes, gt_bboxes)
+        mask_its = mask_intersection(pred_rps, gt_rps)
+        pred_areas = np.array([rp.area for rp in pred_rps]).reshape(-1)
+        gt_areas = np.array([rp.area for rp in gt_rps]).reshape(-1)
 
         pred_scores, gt_scores, ious = self._update(mask_its, pred_areas, gt_areas)
 
@@ -122,6 +114,7 @@ class LabelMetrics:
         self.pred_scores.append(pred_scores)
         self.gt_scores.append(gt_scores)
         self.ious.append(ious)
+
 
     def _compute(self, gt_areas, pred_areas, gt_scores, pred_scores, ious,  iou_threshold):
         n_gts = len(gt_areas)
@@ -188,23 +181,16 @@ class MultiLabelMetrics:
         self.sample_ids = []
 
     def update(self, pred_masks, gt_mask, *, sample_id=None):
-        gt_mask, gt_areas, gt_bboxes = _analyze_mask(gt_mask)
-
-        gt_bms = [gt_mask[box[0]:box[2], box[1]:box[3]] == gid + 1 for gid, box in enumerate(gt_bboxes)]
+        gt_rps = regionprops(gt_mask)
+        gt_areas = np.array([rp.area for rp in gt_rps]).reshape(-1)
 
         assert len(self.metrics) == len(pred_masks), f"{len(self.metrics)} != {len(pred_masks)}"
 
         for metric, pred_mask in zip(self.metrics, pred_masks):
-            pred_mask, pred_areas, pred_bboxes = _analyze_mask(pred_mask)
+            pred_rps = regionprops(pred_mask)
 
-            box_its = box_intersection(pred_bboxes, gt_bboxes)
-
-            mask_its = np.zeros_like(box_its, dtype=int)
-
-            for pid, gid in zip(*np.where(box_its > 0)):
-                box = gt_bboxes[gid]
-                pred_bm = pred_mask[box[0]:box[2], box[1]:box[3]] == pid + 1
-                mask_its[pid, gid] = np.count_nonzero(gt_bms[gid] & pred_bm)
+            mask_its = mask_intersection(pred_rps, gt_rps)
+            pred_areas = np.array([rp.area for rp in pred_rps]).reshape(-1)
 
             pred_scores, gt_scores, ious = metric._update(mask_its, pred_areas, gt_areas)
 
@@ -234,6 +220,7 @@ class MultiLabelMetrics:
 
             macros.append(ma)
         
-        df = pd.concat(dfs, axis = 0)
+        df_micro = pd.concat(dfs, axis = 0)
+        df_macro = pd.DataFrame.from_records(macros)
 
-        return macros, df
+        return df_macro, df_micro
