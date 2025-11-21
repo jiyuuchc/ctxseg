@@ -1,6 +1,7 @@
 from functools import wraps
 from typing import Sequence, Any
 import jax
+import numpy as np
 from flax import nnx
 from einops import rearrange
 from .convnext import ConvNeXt
@@ -263,15 +264,19 @@ class SegP(nnx.Module):
 
     @nnx.jit
     def set_image(self, image):
-        x_skips = self.x_encoder(image)
-        self.x_skips = x_skips
+        assert image.ndim == 4, f'Invalid input shape {image.shape}'
 
+        self.x_skips = self.x_encoder(image)
+
+        return self.x_skips
 
     @nnx.jit
     def predict(self, x_t, noise_labels):
         emb = self.label_emb(noise_labels)
+        
         y_skips = self.y_encoder(x_t, emb)
 
         out = self.decoder(y_skips, emb, conds=self.x_skips)
 
         return out
+
