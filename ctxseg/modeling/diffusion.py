@@ -1,10 +1,11 @@
 from functools import wraps
 from typing import Sequence, Any
 import jax
-import numpy as np
 from flax import nnx
 from einops import rearrange
+
 from .convnext import ConvNeXt
+from ..utils.patch import to_patches, patcherize
 
 jnp = jax.numpy
 
@@ -90,7 +91,7 @@ class DMConvBlock(nnx.Module):
 
         self.dropout = nnx.Dropout(drop_rate, broadcast_dims=(-1,-2,-3), rngs=rngs)
 
-    def __call__(self, x: jnp.ndarray, emb: jnp.ndarray):
+    def __call__(self, x, emb):
         shortcut = x
 
         x = self.conv(x)
@@ -280,3 +281,14 @@ class SegP(nnx.Module):
 
         return out
 
+
+    def set_image_2d(self, images):
+        return self.set_image(to_patches(images))
+
+
+    def predict_2d(self, x_t, sigma):
+        _f = patcherize(
+            edm_precond(self.predict, sigma_data=1.0)
+        )
+        
+        return _f(x_t, sigma)

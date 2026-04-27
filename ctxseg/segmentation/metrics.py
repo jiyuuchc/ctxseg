@@ -58,6 +58,28 @@ def mask_intersection(rp_a, rp_b):
     return its
 
 
+def mask_intersection_3d(rp_a, rp_b):
+    def get_its(d0, d1):
+        z1a, y1a, x1a, z2a, y2a, x2a = d0.bbox
+        z1b, y1b, x1b, z2b, y2b, x2b = d1.bbox
+        z1, y1, x1 = max(z1a, z1b), max(y1a, y1b), max(x1a, x1b)
+        z2, y2, x2 = min(z2a, z2b), min(y2a, y2b), min(x2a, x2b)
+
+        ovp = d0.image[z1-z1a:z2-z1a, y1-y1a:y2-y1a, x1-x1a:x2-x1a] & d1.image[z1-z1b:z2-z1b, y1-y1b:y2-y1b, x1-x1b:x2-x1b]
+        return np.count_nonzero( ovp )
+
+    to_boxes = lambda dets: np.array([rp.bbox for rp in dets]).reshape(-1, 6)
+
+    boxes_f = to_boxes(rp_a)
+    boxes_f1 = to_boxes(rp_b)
+
+    its = box_intersection(boxes_f, boxes_f1)
+
+    ids = np.where(its > 0)
+    its[ids] = [get_its(rp_a[pid], rp_b[gid]) for pid, gid in zip(*ids)]
+
+    return its
+
 class LabelMetrics:
     """Compute various metrics based on labels"""
     def __init__(self):

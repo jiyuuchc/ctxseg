@@ -4,7 +4,7 @@ from functools import partial
 
 import jax
 import numpy as np
-import scipy
+from skimage.measure import regionprops
 from ..ops.ndimage import sub_pixel_samples
 
 jnp = jax.numpy
@@ -15,7 +15,7 @@ def _extend_centers(
     nimg = neighbors.shape[0] // 9
     pt = jnp.asarray(neighbors)
 
-    T = jnp.zeros((nimg, Ly, Lx), dtype="float64")
+    T = jnp.zeros((nimg, Ly, Lx))
     meds = jnp.asarray(centers)
     isneigh = jnp.asarray(isneighbor)
 
@@ -57,32 +57,23 @@ def _mask_to_flow(masks):
     neighbors = np.stack((neighborsY, neighborsX), axis=-1)
 
     # get mask centers
-    slices = scipy.ndimage.find_objects(masks)
-    assert slices is not None, f"{masks}"
-    assert len(slices) > 0, f"{masks}"
-    centers = np.zeros((masks.max(), 2), dtype=int)
-    for i, si in enumerate(slices):
-        if si is not None:
-            sr, sc = si
-            # ly, lx = sr.stop - sr.start + 1, sc.stop - sc.start + 1
-            yi, xi = np.nonzero(masks[sr, sc] == (i + 1))
-            yi = yi.astype(np.int32) + 1  # add padding
-            xi = xi.astype(np.int32) + 1  # add padding
-            ymed = np.median(yi)
-            xmed = np.median(xi)
-            imin = np.argmin((xi - xmed) ** 2 + (yi - ymed) ** 2)
-            xmed = xi[imin]
-            ymed = yi[imin]
-            centers[i, 0] = ymed + sr.start
-            centers[i, 1] = xmed + sc.start
+    centers, exts = [], []
+    for rp in regionprops(masks):
+        yi, xi = np.moveaxis(rp.coords.astype('int32') + 1, -1, 0)
+        ymed = np.median(yi)
+        xmed = np.median(xi)
+        imin = np.argmin((xi - xmed) ** 2 + (yi - ymed) ** 2)
+        xmed = xi[imin]
+        ymed = yi[imin]
+        centers.append([ymed, xmed])
+        exts.append(rp.bbox[2] - rp.bbox[0] + rp.bbox[3] - rp.bbox[1])
+
+    centers = np.stack(centers)
 
     # get neighbor validator (not all neighbors are in same mask)
     neighbor_masks = masks_padded[neighbors[:, :, 0], neighbors[:, :, 1]]
     isneighbor = neighbor_masks == neighbor_masks[0]
-    ext = np.array(
-        [[s[0].stop - s[0].start + 1, s[1].stop - s[1].start + 1] for s in slices if s]
-    )
-    n_iter = 2 * (ext.sum(axis=1)).max()
+    n_iter = 2 * np.max(exts)
 
     # run diffusion
     mu = _extend_centers(
@@ -114,12 +105,12 @@ def mask_to_flow(mask: np.ndarray) -> np.ndarray:
             mu[[1, 2], z, :, :] += mu0
         for y in range(Ly):
             mu0 = _mask_to_flow(mask[:, y])
-            mu[ [0, 2], :, y, :] += mu0
+            mu[[0, 2], :, y, :] += mu0
         for x in range(Lx):
             mu0 = _mask_to_flow(mask[:, :, x])
             mu[[0, 1], :, :, x ] += mu0
 
-        return mu.transpose(1, 2, 3, 0)  # (D, H, W, 3)
+        return mu.transpose(1, 2, 3, 0) / 2 # (D, H, W, 3)
 
     elif mask.ndim == 2:
         mu = _mask_to_flow(mask)

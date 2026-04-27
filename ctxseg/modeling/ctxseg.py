@@ -3,6 +3,7 @@ from einops import rearrange, repeat
 from flax import nnx
 from .convnext import ConvNeXt, ConvDecoder
 from .diffusion import UNetDown, UNetUp, LabelEmbedding
+
 jnp = jax.numpy
 
 def sigmoid_att(q, k, v, mask, temp):
